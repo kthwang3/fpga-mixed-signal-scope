@@ -1,4 +1,4 @@
-module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_cs_n, adc_saddr, adc_sclk, adc_sdat, lvl, pos, mode, slope, arm);
+module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_cs_n, adc_saddr, adc_sclk, adc_sdat, lvl_up, lvl_down, pos_up, pos_down, mode, slope);
 
     input wire clk;
     input wire resetn;
@@ -50,6 +50,30 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
         .busy (busy)
     );
 
+	sw_decoder LVL (
+		.sw_up (lvl_up),
+		.sw_down (lvl_down),
+		.value (lvl)
+	);
+
+	sw_decoder POS (
+		.sw_up (pos_up),
+		.sw_down (pos_down),
+		.value (pos)
+	);
+
+	sw_decoder VZOOM (
+		.sw_up (vzoom_in),
+		.sw_down (vzoom_out),
+		.value (vzoom)
+	);
+
+	sw_decoder TZOOM (
+		.sw_up (tzoom_in),
+		.sw_down (tzoom_out),
+		.value (tzoom)
+	);
+
     trigger_memory MEMORY (
         .CLOCK_50 (clk),
         .resetn (resetn),
@@ -63,7 +87,6 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 		.pos (pos),
 		.mode (mode),
 		.slope (slope),
-		.arm (arm)
     );
 
     waveform_renderer RENDERER (
@@ -84,8 +107,8 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 endmodule
 
 module sampler #(
-	// samples at 10 khz
-	parameter SAMPLE_PERIOD = 5000)
+	// samples at 100 khz
+	parameter SAMPLE_PERIOD = 500)
 	(
 	input CLOCK_50,
 	input resetn,
@@ -123,21 +146,27 @@ module sampler #(
 
 endmodule
 
+// LTC2308
+// 500 Ksps
+// 12 bit ADC
+// ext CLK up to 40M
+
 module adc_controller #(
-	// 1/2 period = 20ns x  25 = 0.5us
+	// 1/2 period = 20ns x  25 = 0.5us (of CLOCK_50)
 	parameter HALF_PERIOD = 25, 
+	// conv time min 1.3us from dataseet
+	parameter CONV_WAT = 100,
 	// select channel 0 of 8
-	parameter [2:0] ADC_CHANNEL = 3'd0 )
+	parameter [5:0] CFG = 6'b100010 )
 	(
 	input CLOCK_50,
 	input resetn,
 	input start,
 
-	output reg adc_cs_n, // chip select
-	output reg adc_saddr, // serial address
-	output reg adc_sclk, // serial clock
-
-	input adc_sdat, // serial data
+	output reg adc_convst, // CONVST up -> t_conv -> t_wlconvst low durin SDO
+	output reg adc_sck, // serial clock
+	output reg adc_sdi, // C select
+	input adc_sdo, // serial data
 
 	output reg [11:0] adc_data, // dout 12 bits
 	output reg data_valid,
@@ -146,12 +175,14 @@ module adc_controller #(
 	// FSM states
 	
 	localparam IDLE = 2'b00;
-	localparam TRANSFER = 2'b01;
+	localparam CONV = 2'b01;
+	localparam TRANSFER = 2'b10;
 	
 	reg [1:0] state; // state register represented by 2 bits for 4 states
 	
 	reg [15:0] clk_div;
-	reg [3:0] clk_count; // counts # of clk cycles
+	reg [3:0] clk_count; // counts # of sck cycles
+	reg [6:0] conv_cnt; // conv wait count
 	reg [11:0] sr;
 	
 	// clock divider
@@ -175,13 +206,14 @@ module adc_controller #(
 		// active low reset
 		if (!resetn) begin
 			state <= IDLE; // idle at start
-			adc_cs_n <= 1'b1; // chip select is active low so start at 1
-			adc_saddr <= 1'b0; // no address yet
-			adc_sclk <= 1'b1; // so clock high
+			adc_convst <= 1'b0; // no convst time passed at start
+			adc_sdi <= 1'b0; // no cannel select yer
+			adc_sck <= 1'b0; // idles LOW on LTC2308
 			adc_data <= 12'd0; // no data yet
 			data_valid <= 1'b0; // data not yet validated
 			busy <= 1'b0; // not busy
 			clk_count <= 4'd0;
+			conv_cnt <= 7'd0;
 			sr <= 12'd0; // need to shift 12 bits later
 		end
 		
@@ -195,63 +227,63 @@ module adc_controller #(
 				
 				// IDLE
 					
-					IDLE: begin
-						adc_cs_n <= 1'b1;
-						adc_sclk <= 1'b1;
-						busy <= 1'b0;
-						
-						if (start) begin
-							adc_cs_n <= 1'b0; // select chip! (to activate ADC)
-							adc_sclk <= 1'b1; // start low
-							adc_saddr <= 1'b0; // according to timing diagram, 2 cycles (0, 1) are idle
-							clk_count <= 4'd0;
-							sr <= 12'd0;
-							busy <= 1'b1;
-							state <= TRANSFER; // once sampling starts, setup begins
-						end
-					end
+				IDLE: begin
+					adc_convst <= 1'b0;
+					adc_sck <= 1'b0;
+					adc_sdi <= 1'b0;
+					busy <= 1'b0;
 					
+					if (start) begin
+						adc_convst <= 1'b1; // activate ADC
+						conv_cnt = 7'd0;
+						clk_count <= 4'd0;
+						sr <= 12'd0;
+						busy <= 1'b1;
+						state <= CONV; // once sampling starts, setup begins
+					end
+				end
+
+				// CONV
+
+				CONV: begin
+					conv_cnt <= conv_cnt + 1'b1;
+					if (conv_cnt == 7'd3) adc_convst <= 1'b0;
+					if (conv_cnt == CONV_WAIT) begin
+						adc_sdi <= CFG[5]; // load config before next CLK edge
+						state <= TRANSFER;
+					end
+				end
+				
 				// TRANSFER
 				
-					TRANSFER: begin
-						// genereate serial clock
-						if (adc_clk) begin
-							// since adc_clk is running at 1Mhz and adc_sclk is clocked by 2 toggles, sclk is at 500 khz
-							if (adc_sclk == 1'b1) begin
-								adc_sclk <= 1'b0; // create a rising edge for SPI clock
-								// send address
-								case (clk_count)
-									 4'd2: adc_saddr <= ADC_CHANNEL[2];
-									 4'd3: adc_saddr <= ADC_CHANNEL[1];
-									 4'd4: adc_saddr <= ADC_CHANNEL[0];
-									 default: adc_saddr <= 1'b0;
-								endcase
+				TRANSFER: begin
+					// genereate serial clock
+					if (adc_clk) begin
+						if (!adc_sck) begin
+							adc_sck <= 1'b1; // create rising edge
+							sr <= {sr[10:0], adc_sdo}; // load SR w/ data
+						end
+									
+						else begin
+							adc_sck <= 1'b0; // else create falling edge
+
+							if (clk_count == 4'd11) begin
+								adc_data <= sr;
+								data_valid <= 1'b1;
+								adc_sdi <= 1'b0;
+								busy <= 1'b0;
+								state <= IDLE;
 							end
-									 
+							
 							else begin
-								adc_sclk <= 1'b1; // else create falling edge
-				
-								// shift register
-								// only starts at d3 since first 3 clock cycles are used for channel selection
-								// sr will store adc dout w/ lowest bit first
-								if (clk_count >= 4'd4) 
-									sr <= {sr[10:0], adc_sdat};
-								// on the final bit, make adc_data into its reversed bits and data is valid
-								if (clk_count == 4'd15) begin
-									adc_data <= {sr[10:0], adc_sdat};
-									data_valid <= 1'b1;
-									adc_cs_n <= 1'b1;
-									busy <= 1'b0;
-									state <= IDLE;
-								end
-								
-								else 
-									clk_count <= clk_count + 1'b1;
+								clk_count <= clk_count + 1'b1;
+								adc_sdi <= (clk_count < 4'd5) ? CFG[4 - clk_count] : 1'b0;
 							end
 						end
 					end
-				endcase
-			end
+				end
+			endcase
+		end
 	end
 endmodule
 
@@ -265,11 +297,10 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 	input startcapture,
 
 	// from trigger control
-    input [2:0] lvl, 
-	input [2:0] pos, 
-	input [1:0] mode, 
+    input [3:0] lvl, // lvl/10
+	input [3:0] pos, // pos/10
+	input mode, 
 	input slope, 
-	input arm,
 
 	// from and to waveform renderer
     input [8:0] read_addr, 
@@ -278,7 +309,6 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 	
 	// trigger modes
     localparam 	M_NORMAL = 2'd1,
-				M_SINGLE = 2'd2;
 
 	// trigger states
     localparam 	S_ARMED = 3'd0, 
@@ -287,7 +317,7 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 				S_STOP = 3'd3;
 	
     reg [11:0] memory [0:639]; // array stores up to 640 to accomodate for pre and post trigger
-    reg [8:0] wp, base; // wp is location in memory where adc will write
+    reg [8:0] wp, base; // wp is location in memory where adc will write, base is copy
     reg [9:0] fill, post_cnt, post_n, start_l;
     reg [2:0] state;
     reg [11:0] prev;
@@ -343,8 +373,8 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 					prev <= adc_data;
 					if (auto_cnt != 16'hFFFF) auto_cnt <= auto_cnt + 1'b1; // no timeout
 					if (pre_ready && (hit || forced)) begin // ready to be triggered
-						post_cnt <= 10'd1;
-						post_n <= 10'd320 - pre;
+						post_cnt <= 10'd1; // # of samples captured post
+						post_n <= 10'd320 - pre; // # of samples remainin to reac 320
 						start_l <= 10'd320 - pre;
 						base <= wp;
 						state <= S_POST;
@@ -504,138 +534,22 @@ module waveform_renderer (
     end
 endmodule
 
-/*
-module trigger (
-	input [2:0] lvl, // SW[6:4]
-	input [2:0] pos, // SW[9:7]
-	input [1:0] mode, // SW[3:2]
-	input [11:0] read_data // 12-bit ADC signal
-	input slope, // KEY[2]
-)
-	// lvl only 3 bits (8); map onto 12-bit ADC reading
+module sw_decoder (
 
-	read_y = (lvl/3'd7) * 12'd4095; // trigger sets as a % of max value (trigger values ~0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4)
-	read_x = (pos/3'd7) 
-
-	// FSM for trigger modes
-
-	localparam	AUTO = 3'd0;
-				NORMAL = 3'd1;
-				SINGLE = 3'd2;
+	input sw_up,
+	input sw_down,
 	
-	case (mode)
-		AUTO: begin
-			waveform_renderer AUTO (
-			.
-			);
+	output value );
 
+	assign value = 4'b0; // lets set an interval of 10% every clk cycle; caps at 100%
+
+	always @(posedge sw_up, posedge sw_down) begin
+
+		if (sw_up) value <= value + 1'b0;
+		else if (sw_down) value <= value - 1'b0;
+
+		if (value = 4'd10) value <= 4'b0; // reset if overload
+
+	end
 
 endmodule
-
-module waveform_renderer (
-
-	input grant,
-	output req,
-
-    input CLOCK_50,
-    input resetn,
-
-    input captured,
-    output startcapture,
-
-    output [8:0] read_addr,
-    input  [11:0] read_data,
-
-    output [8:0] x,
-    output [7:0] y,
-    output [8:0] colour,
-    output plot );
-
-    localparam S_IDLE  = 3'd0, // waiting for capture
-               S_CLEAR = 3'd1, // black out screen
-               S_ADDR  = 3'd2, // idle for 1 clk
-               S_LATCH = 3'd3, // fill in vertical gap between levels
-               S_DRAW  = 3'd4, // draw horizontal lines
-               S_DONE  = 3'd5; // done drawing
-
-    reg [2:0] state;
-    reg [8:0] col;
-    reg [7:0] row;
-    reg [7:0] prev_y, cur_y, hi;
-
-	wire drawing = (state == S_CLEAR) || (state == S_DRAW); // any time pixels are being written
-    assign req  = (state == S_CLEAR) || (state == S_ADDR) || (state == S_LATCH) || (state == S_DRAW); // in any state during write, req high
-    assign plot = drawing && grant; // plot when allowed by grant and when drawing
-
-    wire [19:0] prod = read_data * 8'd119; // map each value onto a pixel
-    wire [7:0] trace_y = 8'd119 - (prod[19:0]/12'd4096); // ADC reading as a % of 5V mapped onto 119 pixels
-
-    wire [7:0] lo_next = (col == 9'd0) ? trace_y : (prev_y < trace_y ? prev_y : trace_y);
-    wire [7:0] hi_next = (col == 9'd0) ? trace_y : (prev_y < trace_y ? trace_y : prev_y);
-
-    assign read_addr = col;
-    assign x = col;
-    assign y = row;
-    assign colour = (state == S_CLEAR) ? 9'b000_000_000 : 9'b000_111_000; // green on black
-    assign startcapture = (state == S_DONE);
-
-    always @(posedge CLOCK_50) begin
-        if (!resetn) begin
-            state  <= S_IDLE;
-            col    <= 9'd0; // column
-            row    <= 8'd0; // row
-            prev_y <= 8'd0; // previous y value
-            cur_y  <= 8'd0; // current y value
-            hi     <= 8'd0;
-        end
-        else begin
-            case (state)
-                S_IDLE: begin
-                    col <= 9'd0;
-                    row <= 8'd0;
-                    if (captured) state <= S_CLEAR;
-                end
-
-                S_CLEAR: begin
-					if (grant) begin
-						if (col == 9'd319) begin
-							col <= 9'd0;
-							if (row == 8'd119) begin
-								row   <= 8'd0;
-								state <= S_ADDR;
-							end
-							else row <= row + 1'b1;
-						end
-						else col <= col + 1'b1;
-					end
-                end
-
-                S_ADDR: state <= S_LATCH;   // read_addr = col; read_data valid next clock
-
-                S_LATCH: begin
-                    cur_y <= trace_y;
-                    row   <= lo_next;
-                    hi    <= hi_next;
-                    state <= S_DRAW;
-                end
-
-                S_DRAW: begin
-					if (grant) begin
-						if (row == hi) begin
-							prev_y <= cur_y;
-							if (col == 9'd319) state <= S_DONE; // after writing across entire screen
-							else begin
-								col   <= col + 1'b1;
-								state <= S_ADDR;
-							end
-						end
-						else row <= row + 1'b1;
-					end
-                end
-
-                default: state <= S_IDLE;
-            endcase
-        end
-    end
-endmodule
-*/
