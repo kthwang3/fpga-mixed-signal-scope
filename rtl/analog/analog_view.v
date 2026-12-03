@@ -53,25 +53,29 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 	sw_decoder LVL (
 		.sw_up (lvl_up),
 		.sw_down (lvl_down),
-		.value (lvl)
+		.value (lvl),
+		.stop_crit (4'd7)
 	);
 
 	sw_decoder POS (
 		.sw_up (pos_up),
 		.sw_down (pos_down),
-		.value (pos)
+		.value (pos),
+		.stop_crit (4'd10)
 	);
 
 	sw_decoder VZOOM (
 		.sw_up (vzoom_in),
 		.sw_down (vzoom_out),
-		.value (vzoom)
+		.value (vzoom),
+		.stop_crit (4'd5)
 	);
 
 	sw_decoder TZOOM (
 		.sw_up (tzoom_in),
 		.sw_down (tzoom_out),
-		.value (tzoom)
+		.value (tzoom),
+		.stop_crit (4'd5)
 	);
 
     trigger_memory MEMORY (
@@ -85,7 +89,7 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
         .startcapture (startcapture),
 		.lvl (lvl),
 		.pos (pos),
-		.mode (mode),
+		.mode_clk (mode),
 		.slope (slope),
     );
 
@@ -287,8 +291,8 @@ module adc_controller #(
 	end
 endmodule
 
-module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
-
+module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sampler cycles (0.01s)
+	(
 	// from adc
     input CLOCK_50, 
 	input resetn,
@@ -299,7 +303,7 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 	// from trigger control
     input [3:0] lvl, // lvl/10
 	input [3:0] pos, // pos/10
-	input mode, 
+	input mode_clk, 
 	input slope, 
 
 	// from and to waveform renderer
@@ -309,6 +313,7 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 	
 	// trigger modes
     localparam 	M_NORMAL = 2'd1,
+				M_AUTO = 2'd0;
 
 	// trigger states
     localparam 	S_ARMED = 3'd0, 
@@ -316,22 +321,28 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 				S_HOLD = 3'd2, 
 				S_STOP = 3'd3;
 	
-    reg [11:0] memory [0:639]; // array stores up to 640 to accomodate for pre and post trigger
+    reg [11:0] memory [0:639]; // array stores up to 640 to accomodate for pre and post trigger; 6.4 ms
     reg [8:0] wp, base; // wp is location in memory where adc will write, base is copy
     reg [9:0] fill, post_cnt, post_n, start_l;
     reg [2:0] state;
     reg [11:0] prev;
     reg [15:0] auto_cnt;
-    wire [11:0] level = ({1'b0, lvl} + 4'd1) * 12'd500;
-    wire [9:0] pre = pos * 10'd40;
+    wire [11:0] level = ({1'b0, lvl} + 5'd1) * 12'd500; // lvl read from 0.5 to 4V at 0.5V intervals
+    wire [9:0] pre = pos * 10'd32; // pos read from 0 to 240 at 24px intervals
     wire rising = (prev < level) && (adc_data >= level);
     wire falling = (prev >= level) && (adc_data < level);
     wire hit = slope ? rising : falling;
     wire pre_ready = (fill >= pre) && (fill != 10'd0); // pretrigger ready
-    wire forced = (mode != M_NORMAL) && (mode != M_SINGLE) && (auto_cnt >= AUTO_TIMEOUT);
+    wire forced = (mode != M_NORMAL) && (auto_cnt >= AUTO_TIMEOUT); // forced only occurs in auto
     wire [8:0] wp_next = (wp == 9'd319) ? 9'd0 : wp + 1'b1;
 
     reg we; reg [9:0] waddr; // write enable, write address
+
+	// mode select using KEY (active low)
+	always @(negedge mode) begin
+		if (mode == M_NORMAL) mode == M_AUTO;
+		else mode == M_NORMAL;
+	end
 
     always @(*) begin
         we = 1'b0; waddr = 10'd0; // 1 bit stores enable on/off states; 10 bits stores > 640 addresses
@@ -403,10 +414,9 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 2000)(
 					captured <= 1'b0; 
 					fill <= 0; 
 					auto_cnt <= 0;
-					state <= (mode == M_SINGLE) ? S_STOP : S_ARMED;
 				end
 
-				S_STOP: if (arm || mode != M_SINGLE) begin // new sample required if not single capture or if new capture requested in single mode
+				S_STOP: if (arm) begin // new sample required if not single capture or if new capture requested in single mode
 					fill <= 0; 
 					auto_cnt <= 0; 
 					state <= S_ARMED;
@@ -438,6 +448,9 @@ module waveform_renderer (
     output [8:0] read_addr,
     input  [11:0] read_data,
 
+	input [3:0] lvl, // need this to track lvl
+	input [3:0] pos, // same as above
+
     output [8:0] x,
     output [7:0] y,
     output [8:0] colour,
@@ -450,7 +463,40 @@ module waveform_renderer (
                S_DRAW  = 3'd4, // draw horizontal lines
                S_DONE  = 3'd5; // done drawing
 
+	localparam [7:0] 	ROW0V = 8'd119,
+						ROW0V5 = 8'd108,
+						ROW1V = 8'd96,
+						ROW1V5 = 8'd84,
+						ROW2V = 8'd72,
+						ROW2V5 = 8'd60,
+						ROW3V = 8'd48,
+						ROW3V5 = 8'd36,
+						ROW4V = 8'd24;
+
 	localparam [10:0] SCALE = 11'd1560;   // 119/4095 * 2^16 *(4.096/5)
+
+    localparam [8:0] C_BLACK = 9'b000_000_000,
+                     C_TRACE = 9'h137, // blue
+                     C_GRID = 9'b010_010_010, // grey
+                     C_TICK = 9'b101_101_101, // grey
+                     C_LVL = 9'b111_000_000, // red
+                     C_POS = 9'b111_000_000; // red
+
+	wire v_line = (row == ROW0V) || (row == ROW1V) || (row == ROW2V) || (row == ROW3V) || (row == ROW4V);
+	wire v_tick = (row == ROW0V5) || (row == ROW1V5) || (row == ROW2V5) || (row == ROW3V5);
+
+	wire t_line = (col == 9'd0) || (col == 9'd64) || (col == 9'd128) || (col == 9'd192) || (col == 9'd256) || (col == 9'319);
+	wire t_tick = (col == 9'32) || (col == 9'd96) || (col == 9'd160) || (col == 9'd224) || (col == 9'd288);
+
+	wire is_line = v_line || t_line;
+	wire is_tick = (v_tick && (col <= 9'd5)) || ((t_tick && row > 8'd115));
+
+	wire [22:0] lvl_scaled = (({1'b0, lvl} + 5'd1) * 12'd500);
+	wire lvl_row = 9'd119 - lvl_scaled[12:16];
+	wire lvl_mark = (row == lvl_row) && (!col[2]);
+
+	wire [20:0] pos_col = pos * 6'd32;
+	wire pos_mark = (col == pos_col) && (!row[2]);
 
     reg [2:0] state;
     reg [8:0] col;
@@ -471,8 +517,10 @@ module waveform_renderer (
     assign read_addr = col;
     assign x = col;
     assign y = row;
-    assign colour = (state == S_CLEAR) ? 9'b000_000_000 : 9'b000_111_000; // green on black
+    assign colour = (state == S_CLEAR) ? bg_colour : C_TRACE;
     assign startcapture = (state == S_DONE);
+
+	wire [8:0] bg_colour = lvl_mark ? C_LVL : pos_mark ? C_POS : is_line ? C_GRID : is_tick ? C_TICK : C_BLACK;
 
     always @(posedge CLOCK_50) begin
         if (!resetn) begin
@@ -538,6 +586,7 @@ module sw_decoder (
 
 	input sw_up,
 	input sw_down,
+	input stop_crit,
 	
 	output value );
 
@@ -548,7 +597,7 @@ module sw_decoder (
 		if (sw_up) value <= value + 1'b0;
 		else if (sw_down) value <= value - 1'b0;
 
-		if (value = 4'd10) value <= 4'b0; // reset if overload
+		if (value = stop_crit) value <= 4'b0; // reset if overload
 
 	end
 
