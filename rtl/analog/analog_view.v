@@ -1,4 +1,4 @@
-module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_convst, adc_sck, adc_sdo, adc_sdi, lvl_up, lvl_down, pos, mode, slope);
+module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_convst, adc_sck, adc_sdo, adc_sdi, sw_up, sw_lvl, sw_pos, sw_offset, mode, slope, font_bits, font_char, text_row, key_tzoom, key_vzoom);
 
     input wire clk;
     input wire resetn;
@@ -14,11 +14,16 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
     output wire plot;
 
 	// trigger
-	input wire lvl_up;
-	input wire lvl_down;
-	input wire [3:0] pos;
+	input wire sw_up;
+	input wire sw_lvl;
+	input wire sw_pos;
 	input wire mode;
-	input slope;
+	input wire slope;
+
+	// zoom
+	input wire sw_offset;
+	input wire key_tzoom;
+	input wire key_vzoom;
     
     wire busy, data_valid, start, captured, startcapture;
 
@@ -30,16 +35,49 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
     output wire adc_sdi;
     input wire adc_sdo;
 
-	wire [3:0] lvl;
+	output [2:0] text_row;
+	output [6:0] font_char;
+	input [7:0] font_bits;
+
+	wire [11:0] lvl, pos, offset;
+	wire [2:0] tzoom, vzoom;
+
+	wire lvl_up, lvl_down;
+	wire pos_up, pos_down;
+	wire off_up, off_down;
+	wire tzoom_up, tzoom_down;
+	wire vzoom_up, vzoom_down;
+
+    wire [31:0] selected_sample_period =
+        (tzoom == 3'd0) ? 32'd18750 :
+        (tzoom == 3'd1) ? 32'd9375  :
+        (tzoom == 3'd2) ? 32'd1875  :
+        (tzoom == 3'd3) ? 32'd938   : 32'd188;
+
+	assign lvl_up = sw_lvl & sw_up;
+	assign lvl_down = sw_lvl & ~sw_up;
+
+	assign pos_up = sw_pos & sw_up;
+	assign pos_down = sw_pos & ~sw_up;
+
+	assign off_up = sw_offset & sw_up;
+	assign off_down = sw_offset & ~sw_up;
+
+	assign tzoom_up = key_tzoom & sw_up;
+	assign tzoom_down = key_tzoom & ~sw_up;
+
+	assign vzoom_up = key_vzoom & sw_up;
+	assign vzoom_down = key_vzoom & ~sw_up;
 
     sampler SAMPLER (
         .CLOCK_50 (clk),
         .resetn (resetn),
         .busy (busy),
-        .start (start)
+        .start (start),
+		.sample_period (selected_sample_period)
     );
 
-    adc_controller ADC (
+    adc_controller #(.HALF_PERIOD(1)) ADC (
         .CLOCK_50 (clk),
         .resetn (resetn),
         .start (start),
@@ -53,13 +91,55 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
     );
 
 	sw_decoder LVL (
-		.clk (clk),
+		.CLOCK_50 (clk),
 		.resetn (resetn),
 		.sw_up (lvl_up),
 		.sw_down (lvl_down),
 		.value (lvl),
-		.stop_crit (4'd10),
-		.start_value (4'd0)
+		.stop_crit (12'd4095),
+		.wait_period (24'd50000)
+	);
+
+	sw_decoder POS (
+		.CLOCK_50 (clk),
+		.resetn (resetn),
+		.sw_up (pos_up),
+		.sw_down (pos_down),
+		.value (pos),
+		.stop_crit (12'd319),
+		.wait_period (24'd150000)
+	);
+
+    sw_decoder #(.START_VALUE(12'd2048)) OFFSET (
+        .CLOCK_50 (clk),
+        .resetn (resetn),
+        .sw_up (off_up),
+        .sw_down (off_down),
+        .value (offset),
+        .stop_crit (12'd4095),
+        .wait_period (24'd150000)
+    );
+
+	zoom_step TZOOM (
+		.clk (clk),
+		.resetn (resetn),
+		.up (tzoom_up),
+		.down (tzoom_down),
+		.max (3'd4),
+		.min (3'd0),
+		.start (3'd2),
+		.value (tzoom)
+	);
+
+	zoom_step VZOOM (
+		.clk (clk),
+		.resetn (resetn),
+		.up (vzoom_up),
+		.down (vzoom_down),
+		.max (3'd4),
+		.min (3'd0),
+		.start (3'd0),
+		.value (vzoom)
 	);
 
     trigger_memory MEMORY (
@@ -91,16 +171,20 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 		.grant (grant),
 		.req (req),
 		.lvl (lvl),
-		.pos (pos)
+		.pos (pos),
+		.offset (offset),
+		.tzoom (tzoom),
+		.vzoom (vzoom),
+		.text_row (text_row),
+		.font_char (font_char),
+		.font_bits (font_bits)
     );
 
 endmodule
 
-module sampler #(
-	// samples at 50 khz
-	parameter SAMPLE_PERIOD = 1000)
-	(
+module sampler (
 	input CLOCK_50,
+    input [31:0] sample_period,
 	input resetn,
 	input busy,
 	
@@ -119,7 +203,7 @@ module sampler #(
 		
 			start <= 1'b0;
 			
-			if (sample_count == SAMPLE_PERIOD - 1) begin // essentially a counter for sampling freq
+			if (sample_count >= sample_period - 1'b1) begin // essentially a counter for sampling freq
 			
 				if (!busy) begin
 					sample_count <= 32'd0;
@@ -142,8 +226,8 @@ endmodule
 // ext CLK up to 40M
 
 module adc_controller #(
-	// 1/2 period = 20ns x  25 = 0.5us (of CLOCK_50)
-	parameter HALF_PERIOD = 25, 
+	// HALF_PERIOD=1 gives a 25MHz clock from CLOCK_50
+	parameter HALF_PERIOD = 1, 
 	// conv time min 1.3us from dataseet
 	parameter CONV_WAIT = 100,
 	// select channel 0 of 8
@@ -287,10 +371,10 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 	input startcapture,
 
 	// from trigger control
-    input [3:0] lvl, // lvl/10
-	input [3:0] pos, // pos/10
-	input mode, 
-	input slope, 
+    input [11:0] lvl,
+	input [11:0] pos,
+	input mode,
+	input slope,
 
 	// from and to waveform renderer
     input [8:0] read_addr, 
@@ -298,8 +382,8 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 	output reg captured);
 	
 	// trigger modes
-    localparam 	M_NORMAL = 2'd1,
-				M_AUTO = 2'd0;
+    localparam 	M_AUTO   = 2'd0,
+				M_NORMAL = 2'd1;
 
 	// trigger states
     localparam 	S_ARMED = 3'd0, 
@@ -312,13 +396,11 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
     reg [2:0] state;
     reg [11:0] prev;
     reg [15:0] auto_cnt;
-    wire [11:0] level = ({1'b0, lvl} + 5'd1) * 12'd500; // lvl read from 0.5 to 4V at 0.5V intervals
-    wire [9:0] pre = pos * 10'd32; // pos read from 0 to 240 at 24px intervals
-    wire rising = (prev < level) && (adc_data >= level);
-    wire falling = (prev >= level) && (adc_data < level);
+    wire rising = (prev < lvl) && (adc_data >= lvl);
+    wire falling = (prev >= lvl) && (adc_data < lvl);
     wire hit = slope ? rising : falling;
-    wire pre_ready = (fill >= pre) && (fill != 10'd0); // pretrigger ready
-    wire forced = (mode != M_NORMAL) && (auto_cnt >= AUTO_TIMEOUT); // forced only occurs in auto
+    wire pre_ready = (fill >= pos) && (fill != 10'd0); // pretrigger ready
+    wire forced = (mode == M_AUTO) && (auto_cnt >= AUTO_TIMEOUT); // forced only occurs in auto
     wire [8:0] wp_next = (wp == 9'd319) ? 9'd0 : wp + 1'b1;
 
     reg we; reg [9:0] waddr; // write enable, write address
@@ -357,6 +439,7 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 			captured <= 0;
         end 
 		else begin
+
 			case (state)
 
 				S_ARMED: if (data_valid) begin
@@ -364,8 +447,8 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 					if (auto_cnt != 16'hFFFF) auto_cnt <= auto_cnt + 1'b1; // no timeout
 					if (pre_ready && (hit || forced)) begin // ready to be triggered
 						post_cnt <= 10'd1; // # of samples captured post
-						post_n <= 10'd320 - pre; // # of samples remainin to reac 320
-						start_l <= 10'd320 - pre;
+						post_n <= 10'd320 - pos; // # of samples remainin to reac 320
+						start_l <= 10'd320 - pos;
 						base <= wp;
 						state <= S_POST;
 					end 
@@ -389,11 +472,13 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 					end
 				end
 
-				S_HOLD: if (startcapture) begin // reset memory counts
-					captured <= 1'b0; 
-					fill <= 0; 
-					auto_cnt <= 0;
-					state <= S_ARMED;
+				S_HOLD: begin
+					if (startcapture) begin // re-arm
+						captured <= 1'b0; 
+						fill <= 0; 
+						auto_cnt <= 0;
+						state <= S_ARMED;
+					end
 				end
 
     		endcase
@@ -422,13 +507,22 @@ module waveform_renderer (
     output [8:0] read_addr,
     input  [11:0] read_data,
 
-	input [3:0] lvl, // need this to track lvl
-	input [3:0] pos, // same as above
+	input [11:0] lvl, // need this to track lvl
+	input [11:0] pos, // same as above
+	input [11:0] offset,
+	input [2:0] tzoom,
+	input [2:0] vzoom,
 
     output [8:0] x,
     output [7:0] y,
     output [8:0] colour,
-    output plot );
+    output plot,
+
+	output [2:0] text_row,
+	output [6:0] font_char,
+	input [7:0] font_bits
+	
+	);
 
     localparam S_IDLE  = 3'd0, // waiting for capture
                S_CLEAR = 3'd1, // black out screen
@@ -437,14 +531,23 @@ module waveform_renderer (
                S_DRAW  = 3'd4, // draw horizontal lines
                S_DONE  = 3'd5; // done drawing
 
-	localparam [10:0] SCALE = 11'd1560;   // 119/4095 * 2^16 *(4.096/5)
-	localparam [7:0] ZERO_ROW = 8'd119; // 0V
+	localparam [10:0] SCALE = 11'd1573;   // 119/4095 * 2^16 *(4.096/5)
+	localparam [10:0] TRIGGER_SCALE = 11'd1573;
+	localparam [7:0] ZERO_ROW = 8'd108; // 0V
 
     localparam [8:0] C_BLACK = 9'b000_000_000,
                      C_TRACE = 9'b000_000_111, // blue
-                     C_GRID = 9'b010_010_010, // grey
-                     C_LVL = 9'b111_000_000, // red
-                     C_POS = 9'b111_000_000; // red
+                     C_GRID = 9'b001_001_011, // dim blue
+                     C_LVL = 9'b011_111_011, // reen
+                     C_POS = 9'b111_111_000, // yellow
+					 C_TEXT = 9'b101_101_110; // lit rey
+
+    wire [17:0] WAVEFORM_SCALE =
+        (vzoom == 3'd0) ? 18'd1573   : // 500mV/div
+        (vzoom == 3'd1) ? 18'd7865   : // 100mV/div
+        (vzoom == 3'd2) ? 18'd15730  : // 50mV/div
+        (vzoom == 3'd3) ? 18'd78650  : // 10mV/div
+                           18'd157300;  // 5mV/div
 
 	reg [8:0] col;
     reg [7:0] row;
@@ -455,32 +558,107 @@ module waveform_renderer (
     assign req  = (state == S_CLEAR) || (state == S_ADDR) || (state == S_LATCH) || (state == S_DRAW); // in any state during write, req high
     assign plot = drawing && grant; // plot when allowed by grant and when drawing
 
+    // text regions (each 8 rows tall, never on the same rows, so one font_rom lookup per pixel is enough)
+    wire on_hdr = (row >= 8'd1) && (row < 8'd9);
+    wire on_ftr = (row >= 8'd111) && (row < 8'd119);
+    wire [7:0] text_y = on_hdr ? (row - 8'd1) : (row - 8'd111);
+    assign text_row = text_y[2:0];
 
-    wire v_line = (row == 8'd1) || (row == 8'd30) || (row == 8'd60) || (row == 8'd90) || (row == 8'd119);
-	wire t_line = (col == 9'd1) || (col == 9'd64) || (col == 9'd128) || (col == 9'd192) || (col == 9'd256) || (col == 9'd319);
+    // header text, 40 slots across: "CH0" left, time/div right-aligned in the last 10 slots
+    wire [79:0] tlabel =
+        (tzoom == 3'd0) ? "  10ms/div" :
+        (tzoom == 3'd1) ? "   5ms/div" :
+        (tzoom == 3'd2) ? "   1ms/div" :
+        (tzoom == 3'd3) ? " 500us/div" : " 100us/div";
 
-	wire is_line = v_line || t_line;
+    wire [79:0] vlabel =
+        (vzoom == 3'd0) ? " 500mV/div" :
+        (vzoom == 3'd1) ? " 100mV/div" :
+        (vzoom == 3'd2) ? "  50mV/div" :
+        (vzoom == 3'd3) ? "  10mV/div" : "   5mV/div";
 
-	wire [11:0] level = (lvl >= 4'd10) ? 12'd4095 : (lvl * 12'd410);
-	wire [22:0] lvl_scaled = level * SCALE;
-	wire [6:0] lvl_px = lvl_scaled[22:16];
-	wire [7:0] lvl_row = ZERO_ROW - {1'b0, lvl_px};
-	wire lvl_mark = (row == lvl_row) && !col[2];
+    wire [5:0] slot = x[8:3]; // slot is 8 px wide, 39 slots total
+    wire [3:0] k = slot - 6'd30; // position inside the scale text
 
-    wire [8:0] pre_px = pos * 9'd32; // # of pre-trig samples
-    wire pos_mark = (col == pre_px) && !row[2];
+    wire [7:0] hdr_char = 	(slot == 0) ? "A" : 
+							(slot == 1) ? "N" : 
+							(slot == 2) ? "A" :
+							(slot == 3) ? "L" :
+							(slot == 4) ? "O" :
+							(slot == 5) ? "G" :
+							((slot >= 12) && slot < 26) ? vlabel[8*(9 - k) +: 8] : // R to L
+							((slot >= 26) && slot < 40) ? tlabel[8*(9 - k) +: 8] : " "; // R to L
+
+	// convert offset value to strin for text writeout
+
+	wire [31:0] ascii_dec;
+
+	bin12_to_ascii_dec ASCIIMAKER (
+		.bin (offset),
+		.ascii_dec (ascii_dec)
+	);
+
+    wire [7:0] footer_char =
+        (slot == 6'd0)  ? "O" :
+        (slot == 6'd1)  ? "F" :
+        (slot == 6'd2)  ? "F" :
+        (slot == 6'd3)  ? "S" :
+        (slot == 6'd4)  ? "E" :
+        (slot == 6'd5)  ? "T" :
+        (slot == 6'd6)  ? ":" :
+        (slot == 6'd7)  ? " " :
+        (slot == 6'd8) ? ascii_dec[31:24] :
+		(slot == 6'd9) ? "." :
+        (slot == 6'd10) ? ascii_dec[23:16] :
+        (slot == 6'd11) ? ascii_dec[15:8] : " ";		
+	
+    wire [7:0] selected_char = on_ftr ? footer_char : hdr_char;
+    assign font_char = selected_char[6:0];
+    wire [2:0] gx = col[2:0]; // column inside the letter
+    wire text_pixel = font_bits[7 - gx];
+
+	wire text_on = (on_hdr || on_ftr) && text_pixel;
+
+    wire v_line = (row == 8'd12) || (row == 8'd24) || (row == 8'd36) || (row == 8'd48) || (row == 8'd60) || (row == 8'd72) || (row == 8'd84) || (row == 8'd96) || (row == 8'd108);
+	wire t_line = (col == 9'd0) || (col == 9'd25) || (col == 9'd50) || (col == 9'd75) || (col == 9'd100) || (col == 9'd125) || (col == 9'd150) || (col == 9'd175) || (col == 9'd200) || (col == 9'd225) || (col == 9'd250) || (col == 9'd275) || (col == 9'd300);
+
+	wire is_line = (v_line && (col[1:0] == 2'b00)) || (t_line && (row[1:0] == 2'b00) && (row > 8'd10) && (row < 8'd109));
+
+	wire signed [12:0] lvl_delta = $signed({1'b0, lvl}) - $signed({1'b0, offset});
+    wire signed [30:0] lvl_product = lvl_delta * $signed({1'b0, WAVEFORM_SCALE}) + 31'sd32768;
+    wire signed [30:0] lvl_pixel_delta = lvl_product >>> 16;
+    wire signed [31:0] lvl_row_unclipped = $signed({1'b0, ZERO_ROW}) - lvl_pixel_delta;
+
+    wire [7:0] lvl_row =
+        (lvl_row_unclipped < 32'sd12)  ? 8'd12  :
+        (lvl_row_unclipped > 32'sd108) ? 8'd108 :
+                                         lvl_row_unclipped[7:0];
+
+    wire lvl_mark = (row == lvl_row);
+
+    wire pos_mark = (col == pos[8:0]) && (row > 8'd11) && (row < ZERO_ROW);
 
     assign read_addr = col;
 
-    wire [22:0] prod = read_data * SCALE;
-    wire [6:0] y_off = prod[22:16];
+    wire signed [12:0] adc_delta = $signed({1'b0, read_data}) - $signed({1'b0, offset});
+    wire signed [30:0] waveform_product = adc_delta * $signed({1'b0, WAVEFORM_SCALE}) + 31'sd32768;
+    wire signed [30:0] pixel_delta = waveform_product >>> 16;
+    wire signed [31:0] trace_y_unclipped = $signed({1'b0, ZERO_ROW}) - pixel_delta;
 
-    wire [7:0] trace_y = (y_off > 7'd107) ? 8'd0 : (ZERO_ROW - {1'b0, y_off}); // prevent wraps
+    wire [7:0] trace_y = 	(trace_y_unclipped < 32'sd12)  ? 8'd12  :
+        					(trace_y_unclipped > 32'sd108) ? 8'd108 :
+                            trace_y_unclipped[7:0];
 
     wire [7:0] lo_next = (col == 9'd0) ? trace_y : (prev_y < trace_y ? prev_y : trace_y);
     wire [7:0] hi_next = (col == 9'd0) ? trace_y : (prev_y < trace_y ? trace_y : prev_y);
 
-	wire [8:0] bg_colour = lvl_mark ? C_LVL : pos_mark ? C_POS : is_line ? C_GRID : C_BLACK;
+    wire offset_mark = (row == ZERO_ROW) && (col[0] == 1'b0);
+
+	wire [8:0] bg_colour = 	lvl_mark ? C_LVL : 
+							pos_mark ? C_POS : 
+							(offset_mark || is_line) ? C_GRID : 
+							text_on ? C_TEXT :
+							C_BLACK;
 
     assign x = col;
     assign y = row;
@@ -547,44 +725,134 @@ module waveform_renderer (
     end
 endmodule
 
-module sw_decoder (
+module sw_decoder #(
+	parameter START_VALUE = 12'd0
+	) (
 
-	input clk,
+	input CLOCK_50,
 	input resetn,
-
+	
 	input sw_up,
 	input sw_down,
-	
-	input [3:0] stop_crit,
-	input [3:0] start_value,
-	
-	output reg [3:0] value );
 
+	input [23:0] wait_period,
+	input [11:0] stop_crit,
+	
+	output reg [11:0] value
+	);
+
+	reg [23:0] count;
+	reg count_clk;
 	reg [1:0] u_s, d_s;
-	reg u_p, d_p; // previous state
 
-	always @(posedge clk) begin
+	// internal tick generator, clocked by CLOCK_50
+	always @(posedge CLOCK_50) begin
 
 		if (!resetn) begin
-
-			value <= start_value; 
-			u_s <= 2'b00;
-			d_s <= 2'b00;
-			u_p <= 0;
-			d_p <= 0;
-		
+			count <= 24'd0;
+			count_clk <= 1'b0;
 		end
 
 		else begin
+			count_clk <= 1'b0;
+			if (count == wait_period - 1'b1) begin
+				count <= 24'd0;
+				count_clk <= 1'b1;
+			end
+			else count <= count + 1'b1;
+		end
+	end
 
+	// step once per tick for as long as a switch is held
+	always @(posedge CLOCK_50) begin
+
+		if (!resetn) begin
+			value <= START_VALUE;
+			u_s <= 2'b00;
+			d_s <= 2'b00;
+		end
+
+		else begin
 			u_s <= {u_s[0], sw_up};
 			d_s <= {d_s[0], sw_down};
+
+			if (count_clk) begin
+				if (u_s[1] && value < stop_crit) value <= value + 1'b1;
+				else if (d_s[1] && value != 12'd0) value <= value - 1'b1;
+			end
+		end
+	end
+
+endmodule
+
+module zoom_step (
+	input clk,
+	input resetn,
+	input up,
+	input down,
+	input [2:0] max,
+	input [2:0] min,
+	input [2:0] start,
+	output reg [2:0] value
+	);
+
+	reg [1:0] u_s, d_s;
+	reg u_p, d_p;
+
+	always @(posedge clk) begin
+		if (!resetn) begin
+			value <= start;
+			u_s <= 2'b00; d_s <= 2'b00;
+			u_p <= 1'b0;  d_p <= 1'b0;
+		end
+		else begin
+			u_s <= {u_s[0], up};
+			d_s <= {d_s[0], down};
 			u_p <= u_s[1];
 			d_p <= d_s[1];
 
-			if (u_s[1] && !u_p && value < stop_crit) value <= value + 1'b1;
-			else if (d_s[1] && !d_p && value != 0) value <= value - 1'b1;
-
+			if (u_s[1] && !u_p) begin
+				if (value != max) value <= value + 1'b1;
+			end
+			else if (d_s[1] && !d_p) begin
+				if (value != min) value <= value - 1'b1;
+			end
 		end
 	end
+endmodule
+
+module bin12_to_ascii_dec (
+    input  wire [11:0] bin,
+    output reg  [31:0] ascii_dec
+);
+    reg [3:0] thousands, hundreds, tens, ones;
+    integer i;
+
+    always @(*) begin
+        thousands = 4'd0;
+        hundreds  = 4'd0;
+        tens      = 4'd0;
+        ones      = 4'd0;
+
+        // Double Dabble shift-and-add-3 loop across all 12 input bits
+        for (i = 11; i >= 0; i = i - 1) begin
+            if (thousands >= 4'd5) thousands = thousands + 4'd3;
+            if (hundreds  >= 4'd5) hundreds  = hundreds  + 4'd3;
+            if (tens      >= 4'd5) tens      = tens      + 4'd3;
+            if (ones      >= 4'd5) ones      = ones      + 4'd3;
+
+            thousands = {thousands[2:0], hundreds[3]};
+            hundreds  = {hundreds[2:0],  tens[3]};
+            tens      = {tens[2:0],      ones[3]};
+            ones      = {ones[2:0],      bin[i]};
+        end
+
+        // Convert each BCD nibble (0..9) to an 8-bit ASCII character ("0".."9")
+        ascii_dec = {
+            8'h30 + {4'b0000, thousands},
+            8'h30 + {4'b0000, hundreds},
+            8'h30 + {4'b0000, tens},
+            8'h30 + {4'b0000, ones}
+        };
+    end
 endmodule
