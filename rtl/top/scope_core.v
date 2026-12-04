@@ -100,9 +100,9 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     wire [2:0] dv_text_row, av_text_row;
     wire [6:0] dv_font_char, av_font_char;
 
-    // the font ROM serves whichever view currently owns the screen
-    wire [2:0] text_row  = av_grant ? av_text_row  : dv_text_row;
-    wire [6:0] font_char = av_grant ? av_font_char : dv_font_char;
+    // the font ROM serves whichever view currently owns the screen (assigned below, after av_grant is declared)
+    wire [2:0] text_row;
+    wire [6:0] font_char;
 
     byte_log LOG (
         .clk(clk),
@@ -129,6 +129,8 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
 
     wire dv_req, av_req; //requests
     wire dv_grant, av_grant; //grants
+    assign text_row  = av_grant ? av_text_row  : dv_text_row;
+    assign font_char = av_grant ? av_font_char : dv_font_char;
     //digital view and analog has its own set of wires
     wire [8:0] dv_x, av_x;
     wire [7:0] dv_y, av_y;
