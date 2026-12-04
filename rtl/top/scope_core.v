@@ -154,7 +154,7 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
         .vzoom_down (SW[4]),
         .tzoom_up (SW[3]),
         .tzoom_down (SW[2]),
-        .mode (KEY[2]),
+        .mode (~KEY[2]),
         .slope (KEY[1]),
     );
     arbiter ARB (
