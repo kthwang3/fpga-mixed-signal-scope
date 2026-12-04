@@ -34,8 +34,8 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 
     output wire adc_convst;
     output wire adc_sck;
-    output wire adc_sdo;
-    input wire adc_sdi;
+    output wire adc_sdi;
+    input wire adc_sdo;
 
 	wire [3:0] lvl;
 	wire [3:0] pos;
@@ -78,7 +78,7 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 		.sw_up (pos_up),
 		.sw_down (pos_down),
 		.value (pos),
-		.stop_crit (4'd10),
+		.stop_crit (4'd9),
 		.start_value (4'd0)
 	);
 
@@ -88,7 +88,7 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 		.sw_up (vzoom_in),
 		.sw_down (vzoom_out),
 		.value (vzoom),
-		.stop_crit (4'd5),
+		.stop_crit (4'd3),
 		.start_value (4'd0)
 	);
 
@@ -98,7 +98,7 @@ module analog_view (clk, resetn, grant, xpixel, ypixel, colour, plot, req, adc_c
 		.sw_up (tzoom_in),
 		.sw_down (tzoom_out),
 		.value (tzoom),
-		.stop_crit (4'd5),
+		.stop_crit (4'd3),
 		.start_value (4'd0)
 	);
 
@@ -319,7 +319,7 @@ module adc_controller #(
 	end
 endmodule
 
-module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sampler cycles (0.01s)
+module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sampler cycles (20 ms)
 	(
 	// from adc
     input CLOCK_50, 
@@ -354,10 +354,10 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
     reg [2:0] state;
     reg [11:0] prev;
     reg [15:0] auto_cnt;
+	reg mode, prevmode;
     wire [11:0] level = ({1'b0, lvl} + 5'd1) * 12'd500; // lvl read from 0.5 to 4V at 0.5V intervals
     wire [9:0] pre = pos * 10'd32; // pos read from 0 to 240 at 24px intervals
 	wire [8:0] zoom_start = pre - (pre >> tzoom);
-	assign read_addr = zoom_start + (col >> tzoom);
     wire rising = (prev < level) && (adc_data >= level);
     wire falling = (prev >= level) && (adc_data < level);
     wire hit = slope ? rising : falling;
@@ -366,8 +366,6 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
     wire [8:0] wp_next = (wp == 9'd319) ? 9'd0 : wp + 1'b1;
 
     reg we; reg [9:0] waddr; // write enable, write address
-	
-	reg mode, prevmode;
 
 	// mode select using ~KEY
 	always @(posedge CLOCK_50) begin
@@ -378,7 +376,7 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 		end
 
 		else begin
-			prevmode <= mode_clk
+			prevmode <= mode_clk;
 			if (mode_clk && !prevmode) mode <= ~mode;
 		end
 	end
@@ -500,17 +498,8 @@ module waveform_renderer (
                S_DRAW  = 3'd4, // draw horizontal lines
                S_DONE  = 3'd5; // done drawing
 
-	localparam [7:0] 	ROW0V = 8'd119,
-						ROW0V5 = 8'd108,
-						ROW1V = 8'd96,
-						ROW1V5 = 8'd84,
-						ROW2V = 8'd72,
-						ROW2V5 = 8'd60,
-						ROW3V = 8'd48,
-						ROW3V5 = 8'd36,
-						ROW4V = 8'd24;
-
 	localparam [10:0] SCALE = 11'd1560;   // 119/4095 * 2^16 *(4.096/5)
+	localparam [6:0] REF_PX = 7'd47; // 2V
 
     localparam [8:0] C_BLACK = 9'b000_000_000,
                      C_TRACE = 9'h137, // blue
@@ -521,25 +510,6 @@ module waveform_renderer (
 
 	reg [8:0] col;
     reg [7:0] row;
-
-	wire v_line = (row == ROW0V) || (row == ROW1V) || (row == ROW2V) || (row == ROW3V) || (row == ROW4V);
-	wire v_tick = (row == ROW0V5) || (row == ROW1V5) || (row == ROW2V5) || (row == ROW3V5);
-
-	wire t_line = (col == 9'd0) || (col == 9'd64) || (col == 9'd128) || (col == 9'd192) || (col == 9'd256) || (col == 9'd319);
-	wire t_tick = (col == 9'd32) || (col == 9'd96) || (col == 9'd160) || (col == 9'd224) || (col == 9'd288);
-
-	wire is_line = v_line || t_line;
-	wire is_tick = (v_tick && (col <= 9'd5)) || ((t_tick && row > 8'd115));
-
-	wire [4:0] vzoom_scale = 1 + vzoom;
-
-	wire [22:0] lvl_scaled = (({1'b0, lvl} + 5'd1) * 12'd500) * SCALE;
-	wire [8:0] lvl_row = 9'd119 - lvl_scaled[22:16];
-	wire lvl_mark = (row == lvl_row) && (!col[2]);
-
-	wire [8:0] pos_col = pre;
-	wire pos_mark = (col == pos_col) && (!row[2]);
-
     reg [2:0] state;
     reg [7:0] prev_y, cur_y, hi;
 
@@ -547,18 +517,45 @@ module waveform_renderer (
     assign req  = (state == S_CLEAR) || (state == S_ADDR) || (state == S_LATCH) || (state == S_DRAW); // in any state during write, req high
     assign plot = drawing && grant; // plot when allowed by grant and when drawing
 
-	wire [22:0] prod    = read_data * SCALE;
-	wire [6:0]  y_off   = prod[22:16]; // divide by shiftin 16 bits
-	wire [11:0] y_full = y_off * vzoom_scale;
-	wire [6:0] y_off_z = (y_full > 12'd119) ? 7'd119 : y_full[6:0];
-	wire [7:0]  trace_y = 8'd119 - y_off_z; // draw down up instead of up down
+
+    wire v_line = (row == 8'd12) || (row == 8'd36) || (row == 8'd60) || (row == 8'd84) || (row == 8'd108);
+    wire v_tick = (row == 8'd24) || (row == 8'd48) || (row == 8'd72) || (row == 8'd96);
+	
+	wire t_line = (col == 9'd0) || (col == 9'd64) || (col == 9'd128) || (col == 9'd192) || (col == 9'd256) || (col == 9'd319);
+	wire t_tick = (col == 9'd32) || (col == 9'd96) || (col == 9'd160) || (col == 9'd224) || (col == 9'd288);
+
+	wire is_line = v_line || t_line;
+	wire is_tick = (v_tick && (col <= 9'd5)) || ((t_tick && row > 8'd115));
+
+	wire [22:0] lvl_scaled = (({1'b0, lvl} + 5'd1) * 12'd500) * SCALE;
+	wire [6:0] lvl_px = lvl_scaled[22:16]; // lvl at 1x zoom
+
+    wire signed [11:0] d_lvl = $signed({5'b0, lvl_px}) - $signed({5'b0, REF_PX}); // signed keeps value wrapped (negative)
+    wire signed [11:0] d_lvl_z = d_lvl <<< vzoom; // shift as distance from 2V based on zoom (since zoom is centered at 2V)
+    wire signed [11:0] lvl_row_s = 12'sd60 - d_lvl_z; // shift since vga writes up to down
+
+    wire lvl_on = (lvl_row_s >= 0) && (lvl_row_s <= 119); // only show when on-screen
+    wire lvl_mark = lvl_on && (row == lvl_row_s[7:0]) && !col[2];
+
+    wire [8:0] pre_px = pos * 9'd32; // # of pre-trig samples
+    wire pos_mark = (col == pre_px) && !row[2];
+
+    assign read_addr = zoom_start + (col >> tzoom);
+
+    wire [22:0] prod = read_data * SCALE;
+    wire [6:0] y_off = prod[22:16];
+
+    wire signed [11:0] d_trace = $signed({5'b0, y_off}) - $signed({5'b0, REF_PX});
+    wire signed [11:0] d_trace_z = d_trace <<< vzoom; // times 2^vzoom
+    wire signed [11:0] row_t = 12'sd60 - d_trace_z; // 2V sits at row 60
+
+    wire [7:0] trace_y = (row_t < 0)   ? 8'd0 : (row_t > 119) ? 8'd119 : row_t[7:0]; // prevent wraps
 
     wire [7:0] lo_next = (col == 9'd0) ? trace_y : (prev_y < trace_y ? prev_y : trace_y);
     wire [7:0] hi_next = (col == 9'd0) ? trace_y : (prev_y < trace_y ? trace_y : prev_y);
 
 	wire [8:0] bg_colour = lvl_mark ? C_LVL : pos_mark ? C_POS : is_line ? C_GRID : is_tick ? C_TICK : C_BLACK;
 
-    assign read_addr = zoom_start + (col >> zx);
     assign x = col;
     assign y = row;
     assign colour = (state == S_CLEAR) ? bg_colour : C_TRACE;
@@ -645,8 +642,8 @@ module sw_decoder (
 		if (!resetn) begin
 
 			value <= start_value; 
-			u_s <= {u_s[0], sw_up};
-			d_s <= {d_s[0], sw_down};
+			u_s <= 2'b00;
+			d_s <= 2'b00;
 			u_p <= 0;
 			d_p <= 0;
 		
@@ -654,7 +651,7 @@ module sw_decoder (
 
 		else begin
 
-			u_s <= {s_u[0], sw_up};
+			u_s <= {u_s[0], sw_up};
 			d_s <= {d_s[0], sw_down};
 			u_p <= u_s[1];
 			d_p <= d_s[1];
