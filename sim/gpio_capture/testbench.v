@@ -47,6 +47,8 @@ module testbench ( );
         .resetn  (resetn),
         .start   (start),
         .gpio_in (gpio_in),
+        .zoom    (2'b00),
+        .idle_req(1'b0),
         .rd_addr (rd_addr),
         .rd_data (rd_data),
         .full    (full)

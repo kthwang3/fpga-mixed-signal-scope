@@ -1,8 +1,10 @@
-module uart_rx(clk, resetn, rx, data, valid);
+module uart_rx(clk, resetn, rx, data, valid, start_seen, busy);
     input clk, resetn;
     input rx; //the line to decode (ch0)
     output reg [7:0] data; //last byte received, and only meaningful when valid = 1
     output valid; //1 clock pulse "new byte in data" because you can send duplicate bytes and later on you wouldnt know when it was sent or whether its a new letter
+    output start_seen; //1 clock pulse: a start bit just began (used to place the letter label above its bits)
+    output busy; //1 while a byte is being received
     parameter CLKS_PER_BIT = 5208;
 
     //this is because outside signal can change at any moment, causing sync1 to get stuck between 0 and 1
@@ -36,6 +38,8 @@ module uart_rx(clk, resetn, rx, data, valid);
         if (!resetn) data <= 0;
         else if (state == DATA && bit_done) data <= {sync2, data[7:1]};
     assign valid = (state == STOP && bit_done && sync2);
+    assign start_seen = (state == IDLE) && (sync2 == 0);
+    assign busy = (state != IDLE);
     //fsm
     always @(posedge clk)
         if (!resetn) state <= IDLE;

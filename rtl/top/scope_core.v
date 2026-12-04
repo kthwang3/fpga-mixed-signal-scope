@@ -20,7 +20,24 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     output wire adc_cs_n, adc_saddr, adc_sclk;
     input wire adc_sdat;
 
-    assign HEX0 = 7'b1111111;
+    // zoom (time/div): each KEY[3] press steps 1x -> 2x -> 4x -> 1x, shown on HEX0
+    // KEY is active-low, so a press is 1 -> 0; synchronize it first like any outside signal
+    reg k3_a, k3_b, k3_c;
+    always @(posedge clk) begin
+        k3_a <= KEY[3];
+        k3_b <= k3_a;
+        k3_c <= k3_b;
+    end
+    wire k3_press = k3_c & ~k3_b;
+
+    reg [1:0] zoom;
+    always @(posedge clk)
+        if (!resetn) zoom <= 2'd0;
+        else if (k3_press) zoom <= (zoom == 2'd2) ? 2'd0 : zoom + 2'd1;
+
+    assign HEX0 = (zoom == 2'd0) ? 7'b1111001 :   // 1
+                  (zoom == 2'd1) ? 7'b0100100 :   // 2
+                                   7'b0011001;    // 4
     assign HEX1 = 7'b1111111;
     assign HEX2 = 7'b1111111;
     assign HEX3 = 7'b1111111;
@@ -61,30 +78,37 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     wire ch0 = SW[1] ? uart_line : (SW[0] ? test_wave : gpio_in[0]);
 
     wire [7:0] rx_byte;
-    wire rx_valid;
+    wire rx_valid_raw, rx_start, rx_busy;
     uart_rx URX (
         .clk (clk),
         .resetn (resetn),
         .rx (ch0),
         .data (rx_byte),
-        .valid (rx_valid)
+        .valid (rx_valid_raw),
+        .start_seen (rx_start),
+        .busy (rx_busy)
     );
+
+    // the test square wave isn't UART, so don't decode it into the text
+    wire uart_source = SW[1] | ~SW[0];
+    wire rx_valid = rx_valid_raw & uart_source;
 
     wire [5:0] text_idx;
     wire [2:0] text_row;
+    wire [6:0] font_char;
     wire [7:0] log_char, font_bits;
 
     byte_log LOG (
-        .clk(clk), 
-        .resetn(resetn), 
-        .in_byte(rx_byte), 
+        .clk(clk),
+        .resetn(resetn),
+        .in_byte(rx_byte),
         .in_valid(rx_valid),
-        .rd_idx(text_idx), 
+        .rd_idx(text_idx),
         .rd_char(log_char)
     );
     font_rom #(.FONT_FILE(FONT_FILE)) FONT (
-        .char(log_char[6:0]), 
-        .row(text_row), 
+        .char(font_char),
+        .row(text_row),
         .bits(font_bits)
     );
 
@@ -97,16 +121,6 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     wire       cap_full;
     wire       cap_start;
 
-    gpio_capture #(.N(CAP_N)) cap0 (
-        .clk     (clk),
-        .resetn  (resetn),
-        .start   (cap_start),
-        .gpio_in (ch0),
-        .rd_addr (rd_addr),
-        .rd_data (rd_data),
-        .full    (cap_full)
-    );
-
     wire dv_req, av_req; //requests
     wire dv_grant, av_grant; //grants
     //digital view and analog has its own set of wires
@@ -115,22 +129,72 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     wire [8:0] dv_colour, av_colour;
     wire dv_plot, av_plot;
 
+    wire [8:0] cap_col;
+    wire       cap_rec, cap_trig;
+
+    gpio_capture #(.N(CAP_N)) cap0 (
+        .clk       (clk),
+        .resetn    (resetn),
+        .start     (cap_start),
+        .gpio_in   (ch0),
+        .zoom      (zoom),
+        .idle_req  (uart_source), // UART: trigger only at the start of a message; square wave: any falling edge
+        .rd_addr   (rd_addr),
+        .rd_data   (rd_data),
+        .full      (cap_full),
+        .wr_col    (cap_col),
+        .recording (cap_rec),
+        .trig      (cap_trig)
+    );
+
+    // letter labels lined up with their bits. One UART byte is 10 bits = 10 x 5208 clocks,
+    // which is about 80 / 40 / 20 columns at zoom 1x / 2x / 4x; the letter is centred in it
+    wire [6:0] lbl_offset = (zoom == 2'd0) ? 7'd36 : (zoom == 2'd1) ? 7'd16 : 7'd6;
+    wire       lbl_hit, lbl_settled;
+    wire [7:0] lbl_char;
+    wire [2:0] lbl_gx;
+
+    label_buf LBL (
+        .clk       (clk),
+        .resetn    (resetn),
+        .clear     (cap_trig),
+        .recording (cap_rec),
+        .col       (cap_col),
+        .rx_start  (rx_start & uart_source),
+        .rx_busy   (rx_busy),
+        .rx_valid  (rx_valid),
+        .rx_byte   (rx_byte),
+        .x         (dv_x),
+        .offset    (lbl_offset),
+        .hit       (lbl_hit),
+        .char      (lbl_char),
+        .gx        (lbl_gx),
+        .settled   (lbl_settled)
+    );
+
+
     digital_view #(.DELAY(DV_DELAY)) d1 (
         .clk           (clk),
         .resetn        (resetn),
         .grant         (dv_grant),
         .req           (dv_req),
         .sample        (rd_data),
-        .ready         (cap_full),
+        .ready         (cap_full & lbl_settled), // wait for a byte still arriving at the end of the capture
         .x             (dv_x),
         .y             (dv_y),
         .colour        (dv_colour),
         .plot          (dv_plot),
         .rd_addr       (rd_addr),
         .start_capture (cap_start),
-        .text_idx (text_idx),
-        .text_row(text_row),
-        .font_bits(font_bits)
+        .text_idx      (text_idx),
+        .text_row      (text_row),
+        .font_char     (font_char),
+        .font_bits     (font_bits),
+        .log_char      (log_char),
+        .lbl_hit       (lbl_hit),
+        .lbl_char      (lbl_char),
+        .lbl_gx        (lbl_gx),
+        .zoom          (zoom)
     );
 
     analog_view d2 (
