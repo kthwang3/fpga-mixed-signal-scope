@@ -12,7 +12,7 @@
 `default_nettype none
 
 module scope_top (CLOCK_50, SW, KEY, HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, LEDR, GPIO_0,
-                  VGA_R, VGA_G, VGA_B, VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK, ADC_CS_N, ADC_SCLK, ADC_DIN, ADC_DOUT);
+                  VGA_R, VGA_G, VGA_B, VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK, ADC_CONVST, ADC_SCK, ADC_SDI, ADC_SDO);
 
     input  wire        CLOCK_50;   // 50 MHz clock
     input  wire [9:0]  SW;         // switches
@@ -30,10 +30,10 @@ module scope_top (CLOCK_50, SW, KEY, HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, LEDR, G
     output wire        VGA_SYNC_N;
     output wire        VGA_CLK;
 
-    output wire ADC_CS_N;
-    output wire ADC_SCLK;
-    output wire ADC_DIN;
-    input wire ADC_DOUT;
+    output wire ADC_CONVST;
+    output wire ADC_SCK;
+    output wire ADC_SDI;
+    input wire ADC_SDO;
 
     parameter RESOLUTION  = "320x240";
     parameter COLOR_DEPTH = 9;
@@ -61,10 +61,10 @@ module scope_top (CLOCK_50, SW, KEY, HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, LEDR, G
         .colour  (core_colour),
         .write   (core_write),
         .test_wave (test_wave),
-        .adc_convst (ADC_CS_N),
-        .adc_sck (ADC_SCLK),
-        .adc_sdi (ADC_DIN),
-        .adc_sdo (ADC_DOUT)
+        .adc_convst (ADC_CONVST),
+        .adc_sck (ADC_SCK),
+        .adc_sdi (ADC_SDI),
+        .adc_sdo (ADC_SDO)
     );
 
     // Board adapter: framebuffer (dual-port RAM) + VGA controller + 25 MHz PLL.

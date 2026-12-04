@@ -17,8 +17,8 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     output wire        write;
     output wire        test_wave;  // built-in square wave, sent out a GPIO pin by scope_top
 
-    output wire adc_convst, adc_sdo, adc_sck;
-    input wire adc_sdi;
+    output wire adc_convst, adc_sdi, adc_sck;
+    input wire adc_sdo;
 
     assign HEX0 = 7'b1111111;
     assign HEX1 = 7'b1111111;
@@ -146,16 +146,11 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
         .adc_sdo (adc_sdo),
         .adc_sck (adc_sck),
         .adc_sdi (adc_sdi),
-        .lvl_up (SW[9]),
-        .lvl_down (SW[8]),
-        .pos_up (SW[7]),
-        .pos_down (SW[6]),
-        .vzoom_in (SW[5]),
-        .vzoom_out (SW[4]),
-        .tzoom_in (SW[3]),
-        .tzoom_out (SW[2]),
-        .mode (~KEY[2]),
-        .slope (KEY[1])
+        .lvl_up (~KEY[2]),
+        .lvl_down (~KEY[1]),
+        .pos (SW[9:6]),
+        .mode (SW[5]),
+        .slope (SW[4])
     );
     arbiter ARB (
         .clk (clk),

@@ -31,14 +31,14 @@ set_global_assignment -name VERILOG_FILE ../rtl/digital/font_rom.v
 #============================================================
 # ADC
 #============================================================
-set_location_assignment PIN_AJ4 -to ADC_CS_N
-set_location_assignment PIN_AK4 -to ADC_DIN
-set_location_assignment PIN_AK3 -to ADC_DOUT
-set_location_assignment PIN_AK2 -to ADC_SCLK
-set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_CS_N
-set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_DIN
-set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_DOUT
-set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_SCLK
+set_location_assignment PIN_AJ4 -to ADC_CONVST
+set_location_assignment PIN_AK2 -to ADC_SCK
+set_location_assignment PIN_AK4 -to ADC_SDI
+set_location_assignment PIN_AK3 -to ADC_SDO
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_CONVST
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_SCK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_SDI
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to ADC_SDO
 
 #============================================================
 # AUD
