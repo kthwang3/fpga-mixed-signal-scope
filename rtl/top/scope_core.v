@@ -1,4 +1,4 @@
-module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, x, y, colour, write, test_wave, adc_cs_n, adc_saddr, adc_sdat, adc_sclk);
+module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, x, y, colour, write, test_wave, adc_convst, adc_sdi, adc_sdo, adc_sck);
     parameter DV_DELAY = 1666666;   // digital_view redraw delay; desim/top.v overrides to 1000
     parameter CAP_N    = 650;       // gpio_capture: clocks per sample (13 us); desim/top.v overrides
     parameter WAVE_BIT = 15;        // which counter bit is the test square wave; desim/top.v overrides
@@ -17,8 +17,8 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     output wire        write;
     output wire        test_wave;  // built-in square wave, sent out a GPIO pin by scope_top
 
-    output wire adc_cs_n, adc_saddr, adc_sclk;
-    input wire adc_sdat;
+    output wire adc_convst, adc_sdi, adc_sck;
+    input wire adc_sdo;
 
     assign HEX0 = 7'b1111111;
     assign HEX1 = 7'b1111111;
@@ -142,10 +142,10 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
         .colour (av_colour),
         .plot (av_plot),
         .req (av_req),
-        .adc_cs_n (adc_cs_n),
-        .adc_saddr (adc_saddr),
-        .adc_sclk (adc_sclk),
-        .adc_sdat (adc_sdat),
+        .adc_convst (adc_convst),
+        .adc_sdo (adc_sdo),
+        .adc_sck (adc_sck),
+        .adc_sdi (adc_sdi),
         .lvl_up (SW[9]),
         .lvl_down (SW[8]),
         .pos_up (SW[7]),
@@ -155,7 +155,7 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
         .tzoom_up (SW[3]),
         .tzoom_down (SW[2]),
         .mode (~KEY[2]),
-        .slope (KEY[1]),
+        .slope (KEY[1])
     );
     arbiter ARB (
         .clk (clk),

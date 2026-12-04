@@ -61,10 +61,10 @@ module scope_top (CLOCK_50, SW, KEY, HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, LEDR, G
         .colour  (core_colour),
         .write   (core_write),
         .test_wave (test_wave),
-        .adc_cs_n (ADC_CS_N),
-        .adc_sclk (ADC_SCLK),
-        .adc_saddr (ADC_DIN),
-        .adc_sdat (ADC_DOUT)
+        .adc_convst (ADC_CS_N),
+        .adc_sck (ADC_SCLK),
+        .adc_sdi (ADC_DIN),
+        .adc_sdo (ADC_DOUT)
     );
 
     // Board adapter: framebuffer (dual-port RAM) + VGA controller + 25 MHz PLL.
