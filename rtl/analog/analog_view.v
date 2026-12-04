@@ -357,7 +357,6 @@ module trigger_memory #(parameter AUTO_TIMEOUT = 1000) // timeout is 1000 sample
 	reg mode, prevmode;
     wire [11:0] level = ({1'b0, lvl} + 5'd1) * 12'd500; // lvl read from 0.5 to 4V at 0.5V intervals
     wire [9:0] pre = pos * 10'd32; // pos read from 0 to 240 at 24px intervals
-	wire [8:0] zoom_start = pre - (pre >> tzoom);
     wire rising = (prev < level) && (adc_data >= level);
     wire falling = (prev >= level) && (adc_data < level);
     wire hit = slope ? rising : falling;
@@ -539,6 +538,8 @@ module waveform_renderer (
 
     wire [8:0] pre_px = pos * 9'd32; // # of pre-trig samples
     wire pos_mark = (col == pre_px) && !row[2];
+
+	wire [8:0] zoom_start = pre_px - (pre_px >> tzoom);
 
     assign read_addr = zoom_start + (col >> tzoom);
 
