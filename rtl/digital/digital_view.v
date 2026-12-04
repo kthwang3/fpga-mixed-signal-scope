@@ -60,8 +60,14 @@ module digital_view (clk, resetn, grant, sample, ready, x, y, font_bits, colour,
                                          "1.66ms/div";
     wire [5:0] slot = x[8:3];
     wire [3:0] k = slot - 6'd30; // position inside the scale text
-    wire [7:0] hdr_char = (slot == 0) ? "C" : (slot == 1) ? "H" : (slot == 2) ? "0" :
-                          (slot >= 30) ? scale[8*(9 - k) +: 8] : " ";
+    wire [7:0] hdr_char =   (slot == 0) ? "D" : 
+                            (slot == 1) ? "I" : 
+                            (slot == 2) ? "G" :
+                            (slot == 3) ? "I" :
+                            (slot == 4) ? "T" :
+                            (slot == 5) ? "A" :
+                            (slot == 6) ? "L" :
+                            (slot >= 30) ? scale[8*(9 - k) +: 8] : " ";
 
     wire [7:0] hilo_char = on_hi ? (x[3] ? "I" : "H") : (x[3] ? "O" : "L");
 

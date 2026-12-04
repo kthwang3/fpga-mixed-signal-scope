@@ -94,9 +94,15 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
     wire rx_valid = rx_valid_raw & uart_source;
 
     wire [5:0] text_idx;
-    wire [2:0] text_row;
-    wire [6:0] font_char;
     wire [7:0] log_char, font_bits;
+
+    // alternate wic module commands font_rom
+    wire [2:0] dv_text_row, av_text_row;
+    wire [6:0] dv_font_char, av_font_char;
+
+    // the font ROM serves whichever view currently owns the screen
+    wire [2:0] text_row  = av_grant ? av_text_row  : dv_text_row;
+    wire [6:0] font_char = av_grant ? av_font_char : dv_font_char;
 
     byte_log LOG (
         .clk(clk),
@@ -187,8 +193,8 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
         .rd_addr       (rd_addr),
         .start_capture (cap_start),
         .text_idx      (text_idx),
-        .text_row      (text_row),
-        .font_char     (font_char),
+        .text_row      (dv_text_row),
+        .font_char     (dv_font_char),
         .font_bits     (font_bits),
         .log_char      (log_char),
         .lbl_hit       (lbl_hit),
@@ -210,11 +216,17 @@ module scope_core (clk, resetn, SW, KEY, gpio_in, LEDR, HEX0, HEX1, HEX2, HEX3, 
         .adc_sdo (adc_sdo),
         .adc_sck (adc_sck),
         .adc_sdi (adc_sdi),
-        .lvl_up (~KEY[2]),
-        .lvl_down (~KEY[1]),
-        .pos (SW[9:6]),
-        .mode (SW[5]),
-        .slope (SW[4])
+        .sw_up (SW[9]),
+        .sw_lvl (SW[8]),
+        .sw_pos (SW[7]),
+        .sw_offset (SW[6]),
+        .slope (SW[5]),
+        .mode (SW[4]),
+        .key_tzoom (~KEY[2]),
+        .key_vzoom (~KEY[1]),
+        .text_row (av_text_row),
+        .font_char (av_font_char),
+        .font_bits (font_bits)
     );
     arbiter ARB (
         .clk (clk),
