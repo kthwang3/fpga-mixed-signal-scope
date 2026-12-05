@@ -610,7 +610,8 @@ module waveform_renderer (
         (slot == 6'd8) ? ascii_dec[31:24] :
 		(slot == 6'd9) ? "." :
         (slot == 6'd10) ? ascii_dec[23:16] :
-        (slot == 6'd11) ? ascii_dec[15:8] : " ";		
+        (slot == 6'd11) ? ascii_dec[15:8] : 
+		(slot == 6'd12) ? "V" : " ";		
 	
     wire [7:0] selected_char = on_ftr ? footer_char : hdr_char;
     assign font_char = selected_char[6:0];
